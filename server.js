@@ -501,8 +501,8 @@ async function sendAdminKode(nokkel) {
     const naa = Date.now();
     while (stepupSendt.length && naa - stepupSendt[0] > 3600000) stepupSendt.shift();
     if (stepupSendt.length >= 6) return { status: 429, svar: { error: 'For mange koder siste time. Bruk nødkoden eller vent litt.' } };
-    if (stepupSendt.length && naa - stepupSendt[stepupSendt.length - 1] < 30000) {
-        return { status: 429, svar: { error: 'Vent 30 sekunder før du ber om en ny kode.' } };
+    if (stepupSendt.length && naa - stepupSendt[stepupSendt.length - 1] < 60000) {
+        return { status: 429, svar: { error: 'Vent 1 minutt før du ber om en ny kode.' } };
     }
     const enhet = await pool.query('SELECT tenant_id, last_seen FROM devices ORDER BY last_seen DESC NULLS LAST LIMIT 1');
     if (!enhet.rows[0]) return { status: 503, svar: { error: 'Ingen gateway-telefon er registrert. Bruk nødkoden.' } };
