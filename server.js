@@ -664,9 +664,12 @@ app.post('/admin/tenants/:id/qr-token', requireAdmin, requireStepup, async (req,
         'INSERT INTO sessions (token, type, tenant_id, expires_at) VALUES ($1, $2, $3, $4) ON CONFLICT (token) DO NOTHING',
         [token, 'qr_register', t.id, expiresAt]
     );
+    // QR-koden inneholder BARE server-URL og en engangskode (gyldig 1 time).
+    // API-nøkkelen hentes av appen fra /api/register etter skanning, så den lekker ikke
+    // hvis koden skannes med feil app (f.eks. kamera → Google-søk).
     const qrData = JSON.stringify({
+        type: 'smsgateway-register',
         serverUrl: serverUrl,
-        apiKey: t.api_key,
         tenantName: t.name,
         token: token,
         expiresAt: expiresAt
@@ -721,10 +724,19 @@ app.post('/api/register', async (req, res) => {
         return res.status(500).json({ error: 'Kunne ikke registrere enheten: ' + err.message });
     }
 
-    // Slett brukt QR-token
+    // Slett brukt QR-token (engangskode)
     await pool.query('DELETE FROM sessions WHERE token=$1', [token]);
 
-    res.json({ success: true, message: 'Enhet registrert' });
+    // Gi appen API-nøkkelen nå, etter at engangskoden er brukt. Den står aldri i selve QR-koden.
+    const tenant = await pool.query('SELECT name, api_key FROM tenants WHERE id=$1', [tenantId]);
+    const serverUrl = process.env.SERVER_URL || ('https://' + req.headers.host);
+    res.json({
+        success: true,
+        message: 'Enhet registrert',
+        apiKey: tenant.rows[0] ? tenant.rows[0].api_key : null,
+        tenantName: tenant.rows[0] ? tenant.rows[0].name : null,
+        serverUrl
+    });
 });
 
 // ── ADMIN INNSTILLINGER ───────────────────────────────────────────────────────
@@ -1074,6 +1086,12 @@ app.post('/admin/send-to-customers', requireAdmin, async (req, res) => {
     if (!tenantIds || !tenantIds.length) return res.status(400).json({ error: 'Velg minst én kunde' });
     if (!body || !body.trim()) return res.status(400).json({ error: 'Skriv en melding' });
 
+    // Meldingene må ligge i køen til kunden som eier gateway-telefonen, ellers hentes de aldri
+    // (telefonen henter bare sin egen kundes kø). Samme valg som for admin-kodene.
+    const enhet = await pool.query('SELECT tenant_id FROM devices ORDER BY last_seen DESC NULLS LAST LIMIT 1');
+    if (!enhet.rows[0]) return res.status(503).json({ error: 'Ingen gateway-telefon er registrert' });
+    const gatewayTenantId = enhet.rows[0].tenant_id;
+
     let sent = 0, failed = 0;
     for (const tenantId of tenantIds) {
         const tenant = await pool.query('SELECT * FROM tenants WHERE id=$1', [tenantId]);
@@ -1085,7 +1103,7 @@ app.post('/admin/send-to-customers', requireAdmin, async (req, res) => {
         // Legg melding i admin-utgående kø
         await pool.query(
             'INSERT INTO messages (id,tenant_id,direction,status,to_number,body,created_at,source) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
-            [uuidv4(), 'admin', 'outbound', 'pending', phone, body.trim(), Date.now(), 'admin-broadcast']
+            [uuidv4(), gatewayTenantId, 'outbound', 'pending', phone, body.trim(), Date.now(), 'admin-broadcast']
         );
         sent++;
     }
